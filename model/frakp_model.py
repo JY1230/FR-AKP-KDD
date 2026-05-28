@@ -11,7 +11,7 @@ from recbole.model.loss import BPRLoss
  
 class FRAKP_Model(SequentialRecModel):
     def __init__(self, item_count, vocab_size, max_seq_length, pad_token,
-                 candidate_cs=(), alpha_temp=1.0, alpha_reg=0.0):
+                 candidate_cs, alpha_temp=1.0, alpha_reg=0.0):
         super(FRAKP_Model, self).__init__(item_count, vocab_size, max_seq_length, pad_token)
         
         self.n_layers = 2
@@ -78,7 +78,7 @@ class FRAKP_Model(SequentialRecModel):
 
 class FRAKPEncoder(nn.Module):
     def __init__(self, max_seq_length, hidden_size, hidden_dropout_prob, num_hidden_layers,
-                 candidate_cs=(), alpha_temp=1.0, alpha_reg=0.0):
+                 candidate_cs, alpha_temp=1.0, alpha_reg=0.0):
         super(FRAKPEncoder, self).__init__()
         block = FRAKPBlock(max_seq_length, hidden_size, hidden_dropout_prob,
                              candidate_cs=candidate_cs, alpha_temp=alpha_temp, alpha_reg=alpha_reg)
@@ -96,7 +96,7 @@ class FRAKPEncoder(nn.Module):
 
 class FRAKPBlock(nn.Module):
     def __init__(self, max_seq_length, hidden_size, hidden_dropout_prob,
-                 candidate_cs=(), alpha_temp=1.0, alpha_reg=0.0):
+                 candidate_cs, alpha_temp=1.0, alpha_reg=0.0):
         super(FRAKPBlock, self).__init__()
         self.layer = FRAKPLayer(max_seq_length, hidden_size, hidden_dropout_prob,
                                   candidate_cs=candidate_cs, alpha_temp=alpha_temp, alpha_reg=alpha_reg)
@@ -106,6 +106,66 @@ class FRAKPBlock(nn.Module):
         layer_output = self.layer(hidden_states)
         feedforward_output = self.feed_forward(layer_output)
         return feedforward_output
+
+
+
+class FRAKPLayer(nn.Module):
+    def __init__(self, max_seq_length, hidden_size, hidden_dropout_prob,
+                 candidate_cs, alpha_temp=1.0, alpha_reg=0.0):
+        super(FRAKPLayer, self).__init__()
+        self.complex_weight = nn.Parameter(
+            torch.randn(1, max_seq_length//2 + 1, hidden_size, 2, dtype=torch.float32) * 0.02
+        )
+        self.out_dropout = nn.Dropout(hidden_dropout_prob)
+        self.LayerNorm = LayerNorm(hidden_size, eps=1e-12)
+
+        self.candidate_cs = tuple(int(c) for c in candidate_cs)
+        self.M = len(self.candidate_cs)
+        self.alpha = nn.Parameter(torch.zeros(self.M))  
+        self.alpha_temp = alpha_temp               
+        self.alpha_reg = alpha_reg                     
+        self.fixed_c = None                         
+
+    def _lowpass_mask(self, freq_len, c, device):
+        mask = torch.zeros(freq_len, device=device)
+        mask[:min(c, freq_len)] = 1.0
+        return mask.view(1, freq_len, 1)
+
+    def forward(self, input_tensor):
+        batch, seq_len, hidden = input_tensor.shape
+        device = input_tensor.device
+
+        x_fft = torch.fft.rfft(input_tensor, dim=1, norm='ortho') 
+        freq_len = x_fft.size(1)
+        weight = torch.view_as_complex(self.complex_weight) 
+
+        if self.fixed_c is not None:
+            mask = self._lowpass_mask(freq_len, self.fixed_c, device)
+            x_c = x_fft * mask * weight
+            out = torch.fft.irfft(x_c, n=seq_len, dim=1, norm='ortho')
+            hidden_states = self.out_dropout(out) + input_tensor
+            return self.LayerNorm(hidden_states)
+
+        candidate_outputs = []
+
+        for c in self.candidate_cs:
+            mask = self._lowpass_mask(freq_len, c, device)   
+            x_c = x_fft * mask * weight
+            y_c = torch.fft.irfft(x_c, n=seq_len, dim=1, norm='ortho') 
+            candidate_outputs.append(y_c)
+
+
+        Y = torch.stack(candidate_outputs, dim=0)                   
+        probs = torch.softmax(self.alpha / max(self.alpha_temp, 1e-6), dim=0)  
+        out = torch.sum(probs.view(self.M,1,1,1) * Y, dim=0)      
+
+        hidden_states = self.out_dropout(out) + input_tensor
+        hidden_states = self.LayerNorm(hidden_states)
+
+        self._arch_reg = 0.0
+        if self.alpha_reg > 0:
+            self._arch_reg = self.alpha_reg * (-(probs * (probs.clamp_min(1e-8)).log()).sum())
+        return hidden_states
 
     @torch.no_grad()
     def picked_c(self):
@@ -117,5 +177,3 @@ class FRAKPBlock(nn.Module):
         self.fixed_c = self.picked_c()
 
     
-
-

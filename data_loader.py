@@ -106,7 +106,6 @@ def read_data(dataset, data_dir, seq_len, client_num_in_total):
             train_items = items[:-2]
             val_item = items[-2:-1]
             test_item = items[-1:]
-            data_expend = False
             
             if len(train_items) > 0:
                 current_items = train_items.copy()
@@ -114,6 +113,16 @@ def read_data(dataset, data_dir, seq_len, client_num_in_total):
                     padded_seq = [-1] * seq_len + current_items
                     padded_seq = padded_seq[-seq_len:]
                     clients[client_id]['train_data'].append(padded_seq)
+
+                    valid_idx = [i for i, x in enumerate(padded_seq) if x != -1]
+
+                    for mask_start in range(1, len(valid_idx) - 1):
+                        masked_seq = padded_seq.copy()
+                        for i in valid_idx[:mask_start]:
+                            masked_seq[i] = -1
+                        clients[client_id]['train_data'].append(masked_seq)
+
+                    current_items = current_items[:-1]
 
             if len(val_item) > 0:
                 val_seq = [-1] * seq_len + train_items + val_item
@@ -138,6 +147,9 @@ def batch_data_train(data_list, batch_size, padding_value, device=torch.device('
     
     X = torch.tensor(all_inputs, dtype=torch.long)
     y = torch.tensor(all_targets, dtype=torch.long)
+    
+    X = X.to(device)
+    y = y.to(device)
     
     dataset = TensorDataset(X, y)
     data_iter = DataLoader(dataset, batch_size, shuffle=True)
@@ -185,7 +197,7 @@ def load_partition_data(batch_size,
     logging.info("loading data...")
 
     for client_id in range(client_num_in_total):
-        user_train_data_num = len(clients[client_id]['data'][0]) - 3
+        user_train_data_num = len(clients[client_id]['data'][0])
         user_test_data_num = len(clients[client_id]['test_data'])
         user_val_data_num = len(clients[client_id]['val_data'])
         train_data_num += user_train_data_num
@@ -196,6 +208,10 @@ def load_partition_data(batch_size,
         train_batch = batch_data_train(clients[client_id]['train_data'], batch_size, padding_value)
         test_batch = batch_data_test(clients[client_id]['test_data'], batch_size, padding_value)
         val_batch = batch_data_test(clients[client_id]['val_data'], batch_size, padding_value)
+
+        del clients[client_id]['train_data']
+        del clients[client_id]['test_data']
+        del clients[client_id]['val_data']
 
         train_data_local_dict[client_id] = train_batch
         test_data_local_dict[client_id] = test_batch

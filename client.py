@@ -22,6 +22,7 @@ class Client:
         self.best_c = None  
     
     def search_best_c(self, w_global):
+        logging.info(f"Client {self.client_idx}: searching best c ...")
         self.model_trainer.set_model_params(w_global)
         self.model_trainer.train_search(self.local_training_data, self.local_val_data, self.device, self.args, w_global)
     
@@ -32,6 +33,7 @@ class Client:
                 picked.append(m.picked_c())
         self.best_c = picked
         self.model_trainer.freeze_architecture()
+        logging.info(f"Client {self.client_idx}: freeze architecture with c={picked}")
 
 
     def train(self, w_global):
